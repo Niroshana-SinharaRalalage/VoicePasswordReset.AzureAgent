@@ -5,7 +5,7 @@ Independent .NET 10 browser voice implementation of the password-reset assessmen
 ## Status
 
 - The protected browser voice page connects to Voice Live and the supplied synthetic recovery API.
-- The agent starts recovery, verifies a caller-supplied code, requests a reset link, and supports caller-requested escalation. It does not read the inbox or submit a password.
+- The agent starts recovery, verifies a caller-supplied code, requests a reset link, and supports caller-requested or verification-exhausted escalation. It does not read the inbox or submit a password.
 - The caller accesses the keyed mock inbox separately. The agent checks session-level reset confirmation after submission. The user reports that the complete browser journey worked; independent recorded evidence is not included.
 - The user chose to retire the ACS toll-free path. Browser-only access is a deviation from the original assessment's callable toll-free requirement.
 - The original assessment API adapter and separate reset form remain available but require their own configuration.

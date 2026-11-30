@@ -51,6 +51,8 @@ The caller supplies a synthetic account identifier to the voice agent. Separatel
 
 Only a matching `RESET_CONFIRMED` is reported as a completed password reset; `RESET_NOT_CONFIRMED` does not mean failure, and the status does not establish an unlock or a receipt-bound ticket. Synthetic code speech reaches Voice Live processing and tool arguments. Never speak passwords or share inbox keys, reset URLs, or tokens with the agent; unsolicited speech may still reach audio processing.
 
+When verification attempts are exhausted, the backend requests an escalation and reports whether it was recorded or remains unconfirmed. A verification HTTP 404 is reported as unavailable, not definitively expired. Live synthetic issuer tests reported a 240-second code lifetime, deliberately longer than the assessment's 120 seconds to allow time for inbox access.
+
 For fault or restart testing, use an assessor-controlled isolated host, test account, and service instance. Do not terminate the live application or use another user's shared resource. The synthetic API documents in-memory session storage; app-side file persistence does not make the issuer durable. Synthetic background reconciliation, safe reconnect to a previous session, and multi-replica file-store coordination are not implemented.
 
 ## Deployment and cleanup

@@ -70,7 +70,7 @@ public sealed class VoiceToolDispatcher
                     "submit_verification_code" => await VerifySyntheticAsync(context, root, invocationId, cancellationToken),
                     "send_reset_link" => await RequestSyntheticLinkAsync(context, cancellationToken),
                     "check_recovery_status" => await CheckSyntheticStatusAsync(context, cancellationToken),
-                    "request_human_assistance" => await EscalateSyntheticAsync(context, cancellationToken),
+                    "request_human_assistance" => await EscalateSyntheticAsync(context, "CallerRequestedHuman", true, cancellationToken),
                     _ => """{"status":"unsupported"}"""
                 };
 
@@ -154,7 +154,9 @@ public sealed class VoiceToolDispatcher
         var claim = _callContexts.Update(context.CallContextId, current =>
         {
             if (current.OperationIds.TryGetValue(key, out var previous))
-                return previous;
+                return previous == "exhausted"
+                    ? current.TicketId is null ? "exhausted_unconfirmed" : "exhausted_recorded"
+                    : previous;
             if (current.RecoveryStatus != RecoveryStatus.InProgress)
                 return "not_ready";
             if (current.OperationIds.Any(entry =>
@@ -169,6 +171,9 @@ public sealed class VoiceToolDispatcher
                 "verified" => """{"status":"verified"}""",
                 "incorrect" => """{"status":"incorrect"}""",
                 "expired" => """{"status":"expired"}""",
+                "verification_unavailable" => """{"status":"verification_unavailable"}""",
+                "exhausted_recorded" => """{"status":"exhausted","escalation":"recorded"}""",
+                "exhausted_unconfirmed" => """{"status":"exhausted","escalation":"unconfirmed"}""",
                 "not_ready" => """{"status":"not_ready"}""",
                 _ => """{"status":"dependency_unavailable"}"""
             };
@@ -179,6 +184,8 @@ public sealed class VoiceToolDispatcher
             SyntheticVerificationResult.Verified => "verified",
             SyntheticVerificationResult.Incorrect => "incorrect",
             SyntheticVerificationResult.Expired => "expired",
+            SyntheticVerificationResult.Exhausted => "exhausted",
+            SyntheticVerificationResult.Unavailable => "verification_unavailable",
             _ => throw new InvalidOperationException("The synthetic verification result is invalid.")
         };
         _callContexts.Update(context.CallContextId, current =>
@@ -188,8 +195,30 @@ public sealed class VoiceToolDispatcher
                 current.RecoveryStatus = RecoveryStatus.Verified;
             else if (result == SyntheticVerificationResult.Expired)
                 current.RecoveryStatus = RecoveryStatus.Expired;
+            else if (result == SyntheticVerificationResult.Exhausted)
+                current.RecoveryStatus = RecoveryStatus.Exhausted;
+            else if (result == SyntheticVerificationResult.Unavailable)
+                current.RecoveryStatus = RecoveryStatus.DependencyUnavailable;
             return true;
         });
+        if (result == SyntheticVerificationResult.Exhausted)
+        {
+            try
+            {
+                var escalation = await EscalateSyntheticAsync(context, "VerificationExhausted", false, cancellationToken);
+                return escalation == """{"status":"escalation_recorded"}"""
+                    ? """{"status":"exhausted","escalation":"recorded"}"""
+                    : """{"status":"exhausted","escalation":"unconfirmed"}""";
+            }
+            catch (HttpRequestException)
+            {
+                return """{"status":"exhausted","escalation":"unconfirmed"}""";
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            {
+                return """{"status":"exhausted","escalation":"unconfirmed"}""";
+            }
+        }
         return JsonSerializer.Serialize(new { status });
     }
 
@@ -249,14 +278,21 @@ public sealed class VoiceToolDispatcher
         });
     }
 
-    private async Task<string> EscalateSyntheticAsync(CallContext context, CancellationToken cancellationToken)
+    private async Task<string> EscalateSyntheticAsync(
+        CallContext context, string reason, bool cancelOnSuccess, CancellationToken cancellationToken)
     {
         if (!Guid.TryParse(context.RecoveryId, out var sessionId) || sessionId == Guid.Empty)
             return """{"status":"not_ready"}""";
         var claim = _callContexts.Update(context.CallContextId, current =>
         {
+            if (current.LifecycleStatus != CallLifecycleStatus.Active || current.CancellationRequested)
+                return "inactive";
             if (current.TicketId is not null)
+            {
+                if (cancelOnSuccess)
+                    current.CancellationRequested = true;
                 return "accepted";
+            }
             if (current.OperationIds.ContainsKey("synthetic:escalation"))
                 return "pending";
             current.OperationIds.Add("synthetic:escalation", "pending");
@@ -264,15 +300,18 @@ public sealed class VoiceToolDispatcher
         });
         if (claim == "accepted")
             return """{"status":"escalation_recorded"}""";
+        if (claim == "inactive")
+            return """{"status":"call_inactive"}""";
         if (claim != "start")
             return """{"status":"dependency_unavailable"}""";
 
-        var ticketId = await _syntheticApi!.EscalateAsync(sessionId, "CallerRequestedHuman", cancellationToken);
+        var ticketId = await _syntheticApi!.EscalateAsync(sessionId, reason, cancellationToken);
         _callContexts.Update(context.CallContextId, current =>
         {
             current.TicketId = ticketId.ToString("D");
             current.OperationIds["synthetic:escalation"] = "accepted";
-            current.CancellationRequested = true;
+            if (cancelOnSuccess)
+                current.CancellationRequested = true;
             return true;
         });
         return """{"status":"escalation_recorded"}""";

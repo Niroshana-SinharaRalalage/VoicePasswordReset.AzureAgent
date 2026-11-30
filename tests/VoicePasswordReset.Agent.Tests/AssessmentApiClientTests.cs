@@ -44,6 +44,7 @@ public sealed class AssessmentApiClientTests
     [Theory]
     [InlineData("The verification code is incorrect.", SyntheticVerificationResult.Incorrect)]
     [InlineData("The verification code has expired.", SyntheticVerificationResult.Expired)]
+    [InlineData("Verification attempts have been exhausted.", SyntheticVerificationResult.Exhausted)]
     public async Task SyntheticVerifyMapsObservedErrors(string message, SyntheticVerificationResult expected)
     {
         var id = Guid.NewGuid();
@@ -58,6 +59,17 @@ public sealed class AssessmentApiClientTests
         using var body = JsonDocument.Parse(handler.Body!);
         Assert.Equal(id, body.RootElement.GetProperty("sessionId").GetGuid());
         Assert.Equal("000123", body.RootElement.GetProperty("code").GetString());
+    }
+
+    [Fact]
+    public async Task SyntheticVerifyReportsNotFoundWithoutClaimingExpiry()
+    {
+        var handler = new CapturingHandler(_ => JsonResponse(HttpStatusCode.NotFound, """{"message":"Unable to continue verification."}"""));
+        var api = new SyntheticRecoveryApiClient(CreateHttpClient(handler), new Uri("https://synthetic.example"));
+
+        var result = await api.VerifyAsync(Guid.NewGuid(), "000123", CancellationToken.None);
+
+        Assert.Equal(SyntheticVerificationResult.Unavailable, result);
     }
 
     [Fact]

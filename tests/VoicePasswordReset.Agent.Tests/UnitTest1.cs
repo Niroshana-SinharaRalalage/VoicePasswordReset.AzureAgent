@@ -166,6 +166,65 @@ public sealed class UnitTest1
         Assert.Equal(0, api.LinkCalls);
     }
 
+    [Theory]
+    [InlineData(false, "recorded")]
+    [InlineData(true, "unconfirmed")]
+    public async Task SyntheticExhaustionEscalatesOnceAndReportsItsOutcome(bool escalationFails, string escalation)
+    {
+        var context = CreateContext();
+        var api = new FakeSyntheticStart
+        {
+            VerificationResult = SyntheticVerificationResult.Exhausted,
+            EscalationFails = escalationFails
+        };
+        var dispatcher = new VoiceToolDispatcher(CreateStore(context), new FakeRecoveryApi(), new FakeTicketApi(), api);
+        await dispatcher.DispatchAsync(context.CallContextId, "begin_recovery", """{"username":"EMP1001"}""", "start", CancellationToken.None);
+
+        var exhausted = await dispatcher.DispatchAsync(context.CallContextId, "submit_verification_code", """{"code":"000123"}""", "v1", CancellationToken.None);
+        var replay = await dispatcher.DispatchAsync(context.CallContextId, "submit_verification_code", """{"code":"000123"}""", "v1", CancellationToken.None);
+        var retry = await dispatcher.DispatchAsync(context.CallContextId, "submit_verification_code", """{"code":"000124"}""", "v2", CancellationToken.None);
+        var link = await dispatcher.DispatchAsync(context.CallContextId, "send_reset_link", "{}", "link", CancellationToken.None);
+
+        Assert.Equal($$"""{"status":"exhausted","escalation":"{{escalation}}"}""", exhausted);
+        Assert.Equal(exhausted, replay);
+        Assert.Contains("not_ready", retry);
+        Assert.Contains("not_ready", link);
+        Assert.Equal(RecoveryStatus.Exhausted, context.RecoveryStatus);
+        Assert.Equal(1, api.VerifyCalls);
+        Assert.Equal(1, api.EscalationCalls);
+        Assert.Equal("VerificationExhausted", api.Reason);
+        Assert.Equal(0, api.LinkCalls);
+        if (!escalationFails)
+        {
+            var assistance = await dispatcher.DispatchAsync(context.CallContextId, "request_human_assistance", "{}", "help", CancellationToken.None);
+            Assert.Contains("escalation_recorded", assistance);
+            Assert.True(context.CancellationRequested);
+            Assert.Equal(1, api.EscalationCalls);
+        }
+    }
+
+    [Fact]
+    public async Task SyntheticMissingVerificationSessionDoesNotClaimExpiryOrRetry()
+    {
+        var context = CreateContext();
+        var api = new FakeSyntheticStart { VerificationResult = SyntheticVerificationResult.Unavailable };
+        var dispatcher = new VoiceToolDispatcher(CreateStore(context), new FakeRecoveryApi(), new FakeTicketApi(), api);
+        await dispatcher.DispatchAsync(context.CallContextId, "begin_recovery", """{"username":"EMP1001"}""", "start", CancellationToken.None);
+
+        var unavailable = await dispatcher.DispatchAsync(context.CallContextId, "submit_verification_code", """{"code":"000123"}""", "v1", CancellationToken.None);
+        var replay = await dispatcher.DispatchAsync(context.CallContextId, "submit_verification_code", """{"code":"000123"}""", "v1", CancellationToken.None);
+        var retry = await dispatcher.DispatchAsync(context.CallContextId, "submit_verification_code", """{"code":"000124"}""", "v2", CancellationToken.None);
+        var link = await dispatcher.DispatchAsync(context.CallContextId, "send_reset_link", "{}", "link", CancellationToken.None);
+
+        Assert.Equal("""{"status":"verification_unavailable"}""", unavailable);
+        Assert.Equal(unavailable, replay);
+        Assert.Contains("not_ready", retry);
+        Assert.Contains("not_ready", link);
+        Assert.Equal(RecoveryStatus.DependencyUnavailable, context.RecoveryStatus);
+        Assert.Equal(1, api.VerifyCalls);
+        Assert.Equal(0, api.LinkCalls);
+    }
+
     [Fact]
     public async Task SyntheticVerificationTimeoutDoesNotRetryAnUncertainSubmission()
     {
@@ -351,6 +410,7 @@ public sealed class UnitTest1
         public bool VerifyFails { get; init; }
         public bool VerifyTimesOut { get; init; }
         public bool LinkFails { get; init; }
+        public bool EscalationFails { get; init; }
         public TaskCompletionSource<SyntheticVerificationResult>? VerificationCompletion { get; init; }
         public SyntheticVerificationResult VerificationResult { get; init; } = SyntheticVerificationResult.Verified;
         public int VerifyCalls { get; private set; }
@@ -359,6 +419,7 @@ public sealed class UnitTest1
         public Guid OperationId { get; private set; }
         public Guid TicketId { get; } = Guid.NewGuid();
         public string? Reason { get; private set; }
+        public int EscalationCalls { get; private set; }
         public SyntheticRecoveryStatus Status { get; set; }
         public bool StatusFailsNotFound { get; set; }
         public Guid StatusSessionId { get; private set; }
@@ -397,7 +458,10 @@ public sealed class UnitTest1
 
         public Task<Guid> EscalateAsync(Guid sessionId, string reason, CancellationToken cancellationToken)
         {
+            EscalationCalls++;
             Reason = reason;
+            if (EscalationFails)
+                throw new HttpRequestException("Synthetic failure");
             return Task.FromResult(TicketId);
         }
 

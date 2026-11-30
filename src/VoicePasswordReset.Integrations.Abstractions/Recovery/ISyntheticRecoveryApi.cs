@@ -19,5 +19,7 @@ public enum SyntheticVerificationResult
 {
     Verified,
     Incorrect,
-    Expired
+    Expired,
+    Exhausted,
+    Unavailable
 }

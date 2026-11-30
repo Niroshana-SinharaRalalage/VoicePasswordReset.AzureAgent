@@ -59,9 +59,13 @@ public sealed class SyntheticRecoveryApiClient : ISyntheticRecoveryApi
             {
                 "The verification code is incorrect." => SyntheticVerificationResult.Incorrect,
                 "The verification code has expired." => SyntheticVerificationResult.Expired,
+                "Verification attempts have been exhausted." => SyntheticVerificationResult.Exhausted,
                 _ => throw Failure(response.StatusCode)
             };
         }
+
+        if (response.StatusCode == HttpStatusCode.NotFound)
+            return SyntheticVerificationResult.Unavailable;
 
         if (response.StatusCode == HttpStatusCode.OK)
         {
