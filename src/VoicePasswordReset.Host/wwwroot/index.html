@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="referrer" content="no-referrer">
+    <title>Reset your password</title>
+    <link rel="stylesheet" href="/app.css">
+    <script src="/app.js" defer></script>
+</head>
+<body>
+    <main class="panel">
+        <p class="eyebrow">Secure account recovery</p>
+        <h1>Reset your password</h1>
+        <p class="intro">Choose a new password for your account. Your reset link is private and can only be used once.</p>
+
+        <section aria-labelledby="policy-heading">
+            <h2 id="policy-heading">Password requirements</h2>
+            <p id="policy-loading" class="muted">Loading current requirements…</p>
+            <ul id="policy-rules" class="rules" aria-live="polite"></ul>
+        </section>
+
+        <form id="reset-form" hidden>
+            <label for="password">New password</label>
+            <input id="password" name="password" type="password" autocomplete="new-password" required>
+
+            <label for="confirm-password">Confirm new password</label>
+            <input id="confirm-password" name="confirm-password" type="password" autocomplete="new-password" required>
+
+            <button id="submit-button" type="submit">Validate and reset password</button>
+        </form>
+
+        <div class="actions">
+            <button id="retry-button" type="button" class="secondary" hidden>Retry the same request</button>
+            <button id="status-button" type="button" class="secondary" hidden>Check reset status</button>
+        </div>
+
+        <p id="status" class="status" role="status" aria-live="polite">Checking your reset link…</p>
+        <ul id="violations" class="violations" aria-live="polite"></ul>
+    </main>
+</body>
+</html>

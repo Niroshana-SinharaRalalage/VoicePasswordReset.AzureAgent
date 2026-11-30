@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="referrer" content="no-referrer">
+    <title>Voice recovery assistant</title>
+    <link rel="stylesheet" href="/app.css">
+    <script src="/voice.js" defer></script>
+</head>
+<body>
+    <main class="panel">
+        <p class="eyebrow">Voice assistant preview</p>
+        <h1>Talk to the recovery assistant</h1>
+        <p class="intro">Use a synthetic test account. Do not speak your password or share your access code with the assistant.</p>
+        <form id="voice-form">
+            <label for="access-code">Voice preview access code</label>
+            <input id="access-code" type="password" autocomplete="off" required>
+            <button id="start" type="submit">Start voice session</button>
+            <button id="stop" type="button" class="secondary" disabled>End session</button>
+        </form>
+        <p id="voice-status" class="status" role="status" aria-live="polite">Ready to start. Your browser will request microphone permission.</p>
+        <p class="muted">Sessions end after five minutes. Audio is sent to Azure Voice Live while connected.</p>
+    </main>
+</body>
+</html>
