@@ -230,6 +230,66 @@ public sealed class UnitTest1
     }
 
     [Fact]
+    public async Task SyntheticOverlappingVerificationSubmissionsDoNotConsumeMultipleAttempts()
+    {
+        var context = CreateContext();
+        var completion = new TaskCompletionSource<SyntheticVerificationResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var api = new FakeSyntheticStart { VerificationCompletion = completion };
+        var dispatcher = new VoiceToolDispatcher(CreateStore(context), new FakeRecoveryApi(), new FakeTicketApi(), api);
+        await dispatcher.DispatchAsync(context.CallContextId, "begin_recovery", """{"username":"EMP1001"}""", "start", CancellationToken.None);
+
+        var first = dispatcher.DispatchAsync(context.CallContextId, "submit_verification_code", """{"code":"000123"}""", "v1", CancellationToken.None);
+        var duplicate = await dispatcher.DispatchAsync(context.CallContextId, "submit_verification_code", """{"code":"000123"}""", "v1", CancellationToken.None);
+        var overlapping = await dispatcher.DispatchAsync(context.CallContextId, "submit_verification_code", """{"code":"000124"}""", "v2", CancellationToken.None);
+
+        Assert.Contains("dependency_unavailable", duplicate);
+        Assert.Contains("dependency_unavailable", overlapping);
+        Assert.Equal(1, api.VerifyCalls);
+        completion.SetResult(SyntheticVerificationResult.Incorrect);
+        Assert.Contains("incorrect", await first);
+        var replay = await dispatcher.DispatchAsync(context.CallContextId, "submit_verification_code", """{"code":"000123"}""", "v1", CancellationToken.None);
+        Assert.Contains("incorrect", replay);
+        Assert.Equal(1, api.VerifyCalls);
+    }
+
+    [Fact]
+    public async Task SyntheticRestartRetainsLinkStateButDoesNotResumeOrReconcileSession()
+    {
+        var directory = Path.Combine(Path.GetTempPath(), $"voice-reset-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(directory);
+        try
+        {
+            var filePath = Path.Combine(directory, "state.json");
+            var store = new FileCallContextStore(filePath);
+            var context = CreateContext();
+            store.Add(context);
+            var api = new FakeSyntheticStart();
+            var dispatcher = new VoiceToolDispatcher(store, new FakeRecoveryApi(), new FakeTicketApi(), api);
+            await dispatcher.DispatchAsync(context.CallContextId, "begin_recovery", """{"username":"EMP1001"}""", "start", CancellationToken.None);
+            await dispatcher.DispatchAsync(context.CallContextId, "submit_verification_code", """{"code":"000123"}""", "verify", CancellationToken.None);
+            await dispatcher.DispatchAsync(context.CallContextId, "send_reset_link", "{}", "link", CancellationToken.None);
+
+            var restarted = new FileCallContextStore(filePath);
+            Assert.True(restarted.TryGetByCallContextId(context.CallContextId, out var recovered));
+            Assert.NotNull(recovered);
+            Assert.Equal(CallLifecycleStatus.Terminal, recovered.LifecycleStatus);
+            Assert.Equal(RecoveryStatus.LinkRequested, recovered.RecoveryStatus);
+            Assert.Equal(api.SessionId.ToString("D"), recovered.RecoveryId);
+            Assert.Equal(api.OperationId.ToString("D"), recovered.ResetLinkOperationId);
+
+            var restartedDispatcher = new VoiceToolDispatcher(restarted, new FakeRecoveryApi(), new FakeTicketApi(), api);
+            var result = await restartedDispatcher.DispatchAsync(context.CallContextId, "check_recovery_status", "{}", "status", CancellationToken.None);
+            await restartedDispatcher.ReconcilePendingOperationsAsync(CancellationToken.None);
+            Assert.Contains("call_inactive", result);
+            Assert.Equal(0, api.StatusCalls);
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task SyntheticLinkDoesNotRetryAnUncertainRequest()
     {
         var context = CreateContext();
@@ -291,6 +351,7 @@ public sealed class UnitTest1
         public bool VerifyFails { get; init; }
         public bool VerifyTimesOut { get; init; }
         public bool LinkFails { get; init; }
+        public TaskCompletionSource<SyntheticVerificationResult>? VerificationCompletion { get; init; }
         public SyntheticVerificationResult VerificationResult { get; init; } = SyntheticVerificationResult.Verified;
         public int VerifyCalls { get; private set; }
         public int LinkCalls { get; private set; }
@@ -319,6 +380,8 @@ public sealed class UnitTest1
                 throw new OperationCanceledException("Synthetic timeout");
             if (VerifyFails)
                 throw new HttpRequestException("Synthetic failure");
+            if (VerificationCompletion is not null)
+                return VerificationCompletion.Task;
             return Task.FromResult(VerificationResult);
         }
 

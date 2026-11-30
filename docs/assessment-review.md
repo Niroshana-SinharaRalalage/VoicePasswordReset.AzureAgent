@@ -46,16 +46,18 @@ The session confirmation does not supply the original contract's receipt and unl
 
 ## Evidence and exercised scenarios
 
-The automated commands and isolated configuration are in [setup.md](setup.md). The suite exercises browser authorization, origin rejection, single-session limits, disconnect cleanup, audio interruption and bounded queues; synthetic verification, invalid and expired code results, repeated invocations, timeout/uncertain mutation handling, and session status; and file-state restart with original-contract reconciliation using fakes.
+The automated commands and isolated configuration are in [setup.md](setup.md). The suite exercises browser authorization, origin rejection, single-session limits, disconnect cleanup, audio interruption and bounded queues; synthetic verification, invalid and expired code results, repeated and overlapping invocations, timeout/uncertain mutation handling, and session status; and file-state restart with original-contract reconciliation using fakes.
+
+An isolated real-browser test loaded the actual voice page and audio worklet from a loopback server, using a generated audio stream and a mock WebSocket. It exercised connection, PCM capture, playback/stop events, access denial, disconnection, and media-track cleanup. It did not use a physical microphone, Voice Live, the recovery API, or real speech recognition.
 
 | Scenario | Evidence | Limitation |
 | --- | --- | --- |
 | Happy path | Candidate reports a successful browser journey; prior authenticated synthetic-speech smoke received audio. | Automated API tests use mocks; no independent recording of the complete journey is included. |
 | Wrong, expired, partial code | Mocked incorrect/expired responses; incomplete or malformed code is rejected before API submission. | Live issuer's two-attempt and 120-second policies are not established by these tests; speech-recognition ambiguity requires real-user testing. |
-| Duplicate and timeout | Repeated tool invocations and uncertain mutations are tested; the client avoids automatically repeating uncertain synthetic mutations. | Durable issuer-side deduplication and recovery of uncertain synthetic mutations are not established. |
+| Duplicate and timeout | Repeated and overlapping verification invocations and uncertain mutations are tested; the client avoids automatically repeating uncertain synthetic mutations. | Durable issuer-side deduplication and recovery of uncertain synthetic mutations are not established. |
 | Cancellation and disconnect | Inactive/cancelled contexts reject new actions; WebSocket tests cover close and teardown. | Completion after a drop and truthful cancellation ticket outcomes require additional isolated tests. |
 | Concurrency | Bridge isolation and endpoint rejection of a second session are tested. | The deployment permits one active browser session, not concurrent live callers. |
-| Restart | File store loads persisted IDs; original-provider reconciliation is tested with fake APIs. | Synthetic issuer sessions are documented as in-memory, synthetic background reconciliation is absent, and a browser cannot resume a previous voice session. |
+| Restart | File store loads persisted IDs; original-provider reconciliation is tested with fake APIs. A synthetic link-request state survives a store reload and the old voice context becomes terminal. | The synthetic reload test confirms no status reconciliation occurs. Synthetic issuer sessions are documented as in-memory, and a browser cannot resume a previous voice session. |
 | Phone | Historical trial calls produced busy/disconnected tones. | No successful toll-free call or root cause was established; current phone path is removed. |
 
 These are not a claim that the original assessment is passed. Real browser accessibility, speech ambiguity, expiration timing, live failure injection, and recovery after restart still need controlled assessment.
