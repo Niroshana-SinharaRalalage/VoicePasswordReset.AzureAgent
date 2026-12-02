@@ -6,7 +6,41 @@ This .NET 10 application is a synthetic, browser-based voice-assisted password r
 
 The original [challenge](https://github.com/anujb-msft/voice-ai-interview-challenge) requires an inbound US toll-free number, a minimal HTTPS reset form, and an organizer-provided mock identity/recovery/inbox/ticket boundary. The candidate reports those services and usable sandbox access were not supplied, so a separate synthetic API was created and an existing Azure subscription was used. This workaround is not the original contract and is not production-ready.
 
-An ACS trial-number path was previously attempted. Calls returned a busy or disconnected tone; available diagnostics did not identify the root cause. The candidate chose to retire the app-specific telephony integration and proceed with browser voice. The shared communication resource and number were not deleted. The current app therefore **does not satisfy the callable toll-free requirement**.
+An ACS trial-number path was previously attempted. Calls returned a busy or disconnected tone; available diagnostics did not identify the root cause. The candidate chose to retire the app-specific telephony integration and proceed with browser voice. The shared communication resource and number were not deleted. ACS is not in the current app's call path, which **does not satisfy the callable toll-free requirement**. The candidate reports a browser-only accommodation was agreed; that does not change the published submission schema.
+
+## Deployment and Azure services
+
+The candidate used an existing Azure subscription rather than a provided assessment sandbox. The staging architecture at review time is:
+
+```text
+GitHub commit
+    |
+    v  build from committed source
+Azure Container Registry ----> voice app image, pinned by digest
+                                    |
+                                    v
+                  Azure Container Apps environment (East US)
+                  .NET 10 browser voice app, HTTPS + WebSocket
+                     |         |                  |
+                     |         |                  +--> Azure Files: safe call state
+                     |         +--> user-assigned managed identity
+                     v                     |
+              Azure Voice Live <-----------+-- Azure authentication
+              GPT-4o + Andrew voice
+                     |
+          tool calls handled by .NET
+                     |
+                     v
+           Synthetic recovery API
+           Separate Azure Container App (East US 2)
+           + its own registry and managed identity
+                     |
+           caller-operated mock inbox and reset page
+```
+
+The voice app is a Container App, not App Service. Its browser UI is plain HTML and JavaScript, not React. A Container Apps secret stores the browser access code; the user-assigned managed identity is used for Azure authentication. The voice staging app uses 0-1 replicas, 0.5 CPU, 1 GiB memory, and an Azure Files state mount. Scaling to zero can add cold-start latency, and one replica allows at most one active browser voice session. The separate recovery API is another Container App in the same subscription, with its own environment and registry. Resource names, private URLs, and secret values are intentionally excluded here.
+
+The preview was built from a committed Git tree, pushed to Container Registry, and deployed by immutable image digest; the deployment's `/version` is configured with the matching commit SHA. This is a manual deployment, not an automated GitHub CI/CD pipeline. `/health` confirms the host is responding; neither `/health` nor the configured version alone proves that all dependencies work or provides cryptographic provenance.
 
 ## Architecture and trust boundaries
 
@@ -32,6 +66,16 @@ The browser converts microphone input to PCM and streams it, including silence, 
 The voice service authenticates to Azure using `DefaultAzureCredential`, normally a managed identity when hosted. Browser voice is protected by a configured access code and exact origin check, limited to one session per replica and five minutes. These controls limit access and cost; they are not caller identity verification.
 
 The caller uses the inbox and reset page separately. The agent does not retrieve the inbox, reset link, or password and does not call password completion. A synthetic verification code spoken by the caller necessarily enters audio/model processing and a verification tool argument. Unsolicited spoken passwords can also enter audio processing before they can be handled; do not promise perfect redaction or use real credentials.
+
+## How the code connects the pieces
+
+1. The browser requests microphone access in [voice.js](../src/VoicePasswordReset.Host/wwwroot/voice.js) and sends 24 kHz mono PCM over a WebSocket. The browser uses `/api/browser-voice`; this is an application-defined route, not a built-in endpoint.
+2. [Program.cs](../src/VoicePasswordReset.Host/Program.cs) maps that route to [BrowserVoiceEndpoint.cs](../src/VoicePasswordReset.Host/BrowserVoiceEndpoint.cs). The endpoint checks origin and access code, creates a call context, and limits duration and concurrent sessions.
+3. [BrowserMediaSessionBridge.cs](../src/VoicePasswordReset.Host/Media/BrowserMediaSessionBridge.cs) forwards audio to and from the Voice Live session. Voice activity and interruption events support natural turn-taking.
+4. Voice Live proposes one of the allowlisted tools in [VoiceToolDefinitions.cs](../src/VoicePasswordReset.Agent/Tools/VoiceToolDefinitions.cs). [VoiceLiveCallSession.cs](../src/VoicePasswordReset.Agent/Sessions/VoiceLiveCallSession.cs) receives the proposal, calls the backend dispatcher, and returns the result to the model.
+5. [VoiceToolDispatcher.cs](../src/VoicePasswordReset.Agent/Tools/VoiceToolDispatcher.cs) checks arguments and recovery state. [SyntheticRecoveryApiClient.cs](../src/VoicePasswordReset.Integrations.Http/SyntheticRecoveryApiClient.cs) makes the actual HTTPS recovery requests. Voice Live does not directly call the recovery API or authorize itself.
+
+For example, the model proposes `begin_recovery` after hearing the account ID. The dispatcher calls the synthetic client's `StartAsync`, binds the returned session to the call context, and returns a safe result. Later, after verification, the dispatcher creates the reset-link operation GUID before calling the API. The caller, not the agent, retrieves the inbox messages and enters the password.
 
 ## Current synthetic journey
 
@@ -74,7 +118,7 @@ These are not a claim that the original assessment is passed. Real browser acces
 - **Reliability:** file persistence is single-instance; the synthetic service reports in-memory sessions, and no synthetic background reconciliation is configured. A lost session or uncertain mutation may remain unresolved.
 - **Privacy and operations:** the agent avoids intentionally logging secret payloads, and synthetic HTTP client URL logging is disabled. Azure/service-side data handling and retention still require review. The one-session/five-minute limits do not enforce a monthly spending cap.
 
-## Suggested corrections and walkthrough
+## Suggested corrections
 
 If strict assessment compliance is required, restore an approved ACS/Teams inbound path and prove a real toll-free call. Obtain the organizer's services or adapt the synthetic service to the published [mock contract](https://github.com/anujb-msft/voice-ai-interview-challenge/blob/main/docs/mock-contract.md), including scoped credentials, independent inbox access, issuer-owned policy, durable idempotency, receipts, unlock state, and truthful ticket outcomes. Validate the remaining failure scenarios in an isolated environment.
 
@@ -87,6 +131,14 @@ The published rubric assigns 15 implementation points and 10 walkthrough-reasoni
 
 Development has been assisted with GitHub Copilot; the candidate remains responsible for understanding and reviewing the submitted code. The voice runtime uses Azure Voice Live, with the configured model and voice described in [setup.md](setup.md). The challenge does not require an AI-use disclosure log.
 
-For a 5-10 minute private walkthrough: explain the missing dependencies and phone attempt; show the architecture and boundaries; demonstrate the synthetic journey without exposing secrets; distinguish user-reported, mocked, and unverified evidence; then discuss failure handling, session isolation, operational costs, incident response, and the corrections above.
+## Suggested 5-10 minute reviewer walkthrough
+
+1. **Context and tradeoff:** The challenge expected supplied sandbox resources and mock services. They were not provided, according to the candidate, so the candidate used an existing subscription and built a separate synthetic API. An ACS trial was attempted but did not connect; its root cause was not established. The candidate moved to browser voice and reports that accommodation was agreed.
+2. **Architecture:** Show the deployment diagram and code path above. Explain why `/api/browser-voice` is a custom .NET WebSocket endpoint, how Voice Live proposes tools, and how the backend enforces state and calls the API.
+3. **Demonstration:** Use only a synthetic account. Show recovery start, caller-operated inbox, spoken synthetic code, separate private password entry, and the agent's session-status check. Do not expose keys, codes, links, passwords, transcripts, or raw logs. If a live demo is unavailable, state that the full journey is candidate-reported rather than independently recorded.
+4. **Security:** Explain the access-code/origin gate, separate inbox key, backend session binding, no password-completion call by the agent, and the fact that spoken codes reach Voice Live. Clarify that the mock flow does not establish real-world identity assurance.
+5. **Failure evidence:** Walk through the scenario table. Distinguish live API results, generated-speech tests, fake-API tests, and unverified behavior. Explain that 240-second expiry was chosen for inbox usability, rather than the specified 120 seconds.
+6. **Production-readiness reasoning:** Discuss authoritative receipts and unlock state, per-user inbox access, issuer-side idempotency, multi-session isolation, restart reconciliation, retention, and why the current preview is not production-ready. Explain that scale-to-zero and Voice Live usage affect latency and costs; no monthly spend cap is implemented. For an incident: detect dependency errors, limit access or pause new sessions, preserve sanitized correlation IDs, reconcile uncertain operations against issuer status, and resume only after verification.
+7. **Submission:** Identify the actual reviewed commit and matching deployment separately. State that the original schema still requires a callable toll-free number and a reset entry URL; do not substitute a nonworking number or claim the incomplete draft is schema-valid.
 
 The assessment requires a private submission pinned to a full commit SHA and a matching deployment. The schema requires an actual callable toll-free number; do not present the retired number as a working endpoint. A preview image tag, `/version`, or this document alone is not proof of compliance.
