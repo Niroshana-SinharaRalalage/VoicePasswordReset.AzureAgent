@@ -241,6 +241,29 @@ public sealed class UnitTest1
         Assert.Equal(1, api.VerifyCalls);
     }
 
+    [Fact]
+    public async Task SyntheticDisconnectDuringVerificationDoesNotRepeatUncertainSubmission()
+    {
+        var context = CreateContext();
+        var completion = new TaskCompletionSource<SyntheticVerificationResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var api = new FakeSyntheticStart { VerificationCompletion = completion };
+        var dispatcher = new VoiceToolDispatcher(CreateStore(context), new FakeRecoveryApi(), new FakeTicketApi(), api);
+        await dispatcher.DispatchAsync(context.CallContextId, "begin_recovery", """{"username":"EMP1001"}""", "start", CancellationToken.None);
+        using var cancellation = new CancellationTokenSource();
+
+        var verification = dispatcher.DispatchAsync(context.CallContextId, "submit_verification_code", """{"code":"000123"}""", "v1", cancellation.Token);
+        cancellation.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => verification);
+        var retry = await dispatcher.DispatchAsync(context.CallContextId, "submit_verification_code", """{"code":"000123"}""", "v2", CancellationToken.None);
+        var link = await dispatcher.DispatchAsync(context.CallContextId, "send_reset_link", "{}", "link", CancellationToken.None);
+
+        Assert.Contains("dependency_unavailable", retry);
+        Assert.Contains("not_ready", link);
+        Assert.Equal(1, api.VerifyCalls);
+        Assert.Equal(0, api.LinkCalls);
+        Assert.Equal(RecoveryStatus.InProgress, context.RecoveryStatus);
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
@@ -442,7 +465,7 @@ public sealed class UnitTest1
             if (VerifyFails)
                 throw new HttpRequestException("Synthetic failure");
             if (VerificationCompletion is not null)
-                return VerificationCompletion.Task;
+                return VerificationCompletion.Task.WaitAsync(cancellationToken);
             return Task.FromResult(VerificationResult);
         }
 
